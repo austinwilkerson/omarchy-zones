@@ -33,7 +33,7 @@ Item {
     stopBackend()
   }
   function backendCommand() {
-    var command = ["python3", root.pluginDir + "/runner.py"]
+    var command = ["python3", "-B", root.pluginDir + "/runner.py"]
     if (rebuildRequested) command.push("--rebuild-observer")
     return command.concat(["--", "--snap", "--settings", appearance.configPath, "--dock-depth", String(root.dockDepth)])
   }
@@ -42,7 +42,6 @@ Item {
     previewZone = ""
     previewMonitor = ""
     previewAddress = ""
-    previewX = 0; previewY = 0; previewW = 0; previewH = 0
   }
   function scheduleRestart() {
     backendPhase = "backoff"
@@ -94,6 +93,7 @@ Item {
   Component.onCompleted: { initialized = true; startBackend() }
 
   Appearance { id: appearance }
+  readonly property alias appearance: appearance
   readonly property color shade: appearance.shade
 
   property bool previewVisible: false
@@ -181,7 +181,7 @@ Item {
       id: previewWindow
       required property var modelData
       screen: modelData
-      visible: root.previewVisible && previewWindow.onThisScreen
+      visible: previewRect.opacity > 0 || (root.previewVisible && previewWindow.onThisScreen)
       color: "transparent"
       exclusionMode: ExclusionMode.Ignore
 
@@ -207,12 +207,48 @@ Item {
       }
 
       Rectangle {
+        id: previewRect
+        readonly property bool shown: root.previewVisible && previewWindow.onThisScreen
+        property bool animateGeometry: false
+        onShownChanged: {
+          if (shown) {
+            Qt.callLater(function() { if (previewRect.shown) previewRect.animateGeometry = true })
+          } else {
+            animateGeometry = false
+          }
+        }
         x: root.previewX - previewWindow.screenX
         y: root.previewY - previewWindow.screenY
         width: root.previewW
         height: root.previewH
+        radius: Commons.Style.cornerRadius
         color: root.shade
-        visible: previewWindow.onThisScreen
+        border.width: 2
+        border.color: root.appearance.baseColor
+        opacity: shown ? 1 : 0
+
+        Behavior on opacity {
+          NumberAnimation {
+            duration: Commons.Style.duration(previewRect.shown ? 150 : 120)
+            easing.type: Easing.OutCubic
+          }
+        }
+        Behavior on x {
+          enabled: previewRect.animateGeometry
+          NumberAnimation { duration: Commons.Style.duration(150); easing.type: Easing.OutCubic }
+        }
+        Behavior on y {
+          enabled: previewRect.animateGeometry
+          NumberAnimation { duration: Commons.Style.duration(150); easing.type: Easing.OutCubic }
+        }
+        Behavior on width {
+          enabled: previewRect.animateGeometry
+          NumberAnimation { duration: Commons.Style.duration(150); easing.type: Easing.OutCubic }
+        }
+        Behavior on height {
+          enabled: previewRect.animateGeometry
+          NumberAnimation { duration: Commons.Style.duration(150); easing.type: Easing.OutCubic }
+        }
       }
     }
   }

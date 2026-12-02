@@ -7,6 +7,7 @@
 #include <hyprland/src/managers/EventManager.hpp>
 #endif
 #include <hyprland/src/event/EventBus.hpp>
+#include <linux/input-event-codes.h>
 #include <format>
 #include <stdexcept>
 #include <utility>
@@ -36,15 +37,15 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE) {
         throw std::runtime_error("Floating Snap Zones observer: rebuild for the running Hyprland version");
     buttons = Event::bus()->m_events.input.mouse.button.listen(
         [](IPointer::SButtonEvent event, Event::SCallbackInfo&) {
-            if (event.button != 272 && event.button != 273) return;
+            if (event.button != BTN_LEFT && event.button != BTN_RIGHT) return;
             const bool pressed = event.state == WL_POINTER_BUTTON_STATE_PRESSED;
-            if (event.button == 272) left = pressed;
+            if (event.button == BTN_LEFT) left = pressed;
             else right = pressed;
             ++sequence;
             publish();
         });
     publish();
-    return {"omarchy-zones-observer", "Read-only pointer state for Floating Snap Zones", "Austin Wilkerson", "0.4.4"};
+    return {"omarchy-zones-observer", "Read-only pointer state for Floating Snap Zones", "Austin Wilkerson", "0.5.0"};
 }
 
 APICALL EXPORT void PLUGIN_EXIT() {

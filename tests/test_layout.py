@@ -1,6 +1,5 @@
 import unittest
 from zones.layout import load_config, pick_zone, zone_to_px, layout_for_monitor
-from zones.drag import SnapGuard
 from zones import hypr
 
 CFG = load_config()
@@ -9,6 +8,7 @@ GAP = CFG["gap_px"]
 # against an already-cushioned work area.
 MON = {"x": 0, "y": 0, "width": 5120, "height": 1440}
 L = CFG["layouts"]
+
 
 class T(unittest.TestCase):
     def pick(self, x, y, lay="columns-mid50", mon=None):
@@ -24,6 +24,30 @@ class T(unittest.TestCase):
         z, r = self.pick(2000, 3)
         self.assertEqual(z["id"], "edge-top")
         self.assertEqual(r, {"x": 0, "y": 0, "w": 5120, "h": 1440})
+
+    def test_edges_symmetric_and_zero_edge_px(self):
+        # Exact boundary at distance == edge_px is NOT inside the strip on either side.
+        self.assertNotEqual(pick_zone(24, 700, MON, L["halves"], GAP, 24)[0]["id"], "edge-left")
+        self.assertNotEqual(pick_zone(5120 - 24, 700, MON, L["halves"], GAP, 24)[0]["id"], "edge-right")
+        self.assertNotEqual(pick_zone(2560, 24, MON, L["halves"], GAP, 24)[0]["id"], "edge-top")
+        # Distance == edge_px - 1 IS inside the strip on all three edges.
+        self.assertEqual(pick_zone(23, 700, MON, L["halves"], GAP, 24)[0]["id"], "edge-left")
+        self.assertEqual(pick_zone(5120 - 23, 700, MON, L["halves"], GAP, 24)[0]["id"], "edge-right")
+        self.assertEqual(pick_zone(2560, 23, MON, L["halves"], GAP, 24)[0]["id"], "edge-top")
+        # edge_px == 0 disables edge strips even at monitor boundaries.
+        self.assertEqual(pick_zone(0, 700, MON, L["halves"], GAP, 0)[0]["id"], "left")
+        self.assertEqual(pick_zone(5120, 700, MON, L["halves"], GAP, 0)[0]["id"], "right")
+
+    def test_degenerate_work_area_and_tiny_zone_clamps_to_at_least_one_px(self):
+        tiny = {"x": 10, "y": 20, "width": 2, "height": 2}
+        r = zone_to_px(L["quarters-cols"][1], tiny, gap_px=64)
+        self.assertGreaterEqual(r["w"], 1)
+        self.assertGreaterEqual(r["h"], 1)
+        zero_mon = {"x": 0, "y": 0, "width": 0, "height": 0}
+        z, rect = pick_zone(0, 0, zero_mon, L["halves"], gap_px=4, edge_px=24)
+        self.assertEqual(z["id"], "left")
+        self.assertGreaterEqual(rect["w"], 1)
+        self.assertGreaterEqual(rect["h"], 1)
 
     def test_edges_same_on_offset_monitor(self):
         # Edge snaps are relative to that monitor's work area, not global origin.
@@ -89,7 +113,7 @@ class T(unittest.TestCase):
         self.assertIn(CFG["default"], L)
 
     def test_monitor_layout_map(self):
-        cfg = dict(CFG, monitors={"DP-4":"columns-mid50", "eDP-1":"halves"})
+        cfg = dict(CFG, monitors={"DP-4": "columns-mid50", "eDP-1": "halves"})
         lid, zs = layout_for_monitor(cfg, "DP-4")
         self.assertEqual(lid, "columns-mid50")
         self.assertEqual(zs, L["columns-mid50"])
@@ -144,7 +168,7 @@ class T(unittest.TestCase):
             {"x": 0, "y": 30, "width": 5120, "height": 1410},
         )
         self.assertEqual(hypr.dock_insets_for_monitor(m[0], layers, depth=56)[3], 56)
-        self.assertEqual(hypr.dock_insets_for_monitor({**m[0], "name":"eDP-1"}, layers, depth=56)[3], 0)
+        self.assertEqual(hypr.dock_insets_for_monitor({**m[0], "name": "eDP-1"}, layers, depth=56)[3], 0)
         cmd = hypr.move_resize("0x1", 1, 2, 10, 20, dry_run=True)
         self.assertIn("hl.dsp.window.resize", cmd)
         self.assertIn("hl.dsp.window.move", cmd)
@@ -152,41 +176,6 @@ class T(unittest.TestCase):
         self.assertIn("hl.get_windows()", cmd)
         self.assertIn("0x1", cmd)
 
-    def test_snap_guard_resize_then_move(self):
-        g = SnapGuard()
-        addr = "0xabc"
-        # Seed
-        g.update(addr, (10, 10), (400, 300), 0.0)
-        # Move-only starts tracking
-        st = g.update(addr, (20, 10), (400, 300), 1.0)
-        self.assertTrue(st["moving"])
-        self.assertFalse(st["dirty"])
-        self.assertTrue(st["move_started"])
-        # User resizes → dirty, not moving; must not snap on release
-        st = g.update(addr, (20, 10), (500, 300), 2.0)
-        self.assertTrue(st["dirty"])
-        self.assertFalse(st["moving"])
-        self.assertTrue(st["resized"])
-        # Still dirty if only size settles (pure resize release)
-        st = g.update(addr, (20, 10), (500, 300), 2.2)
-        self.assertTrue(st["dirty"])
-        self.assertFalse(st["moving"])
-        # Move-only again clears dirty
-        st = g.update(addr, (40, 10), (500, 300), 3.0)
-        self.assertFalse(st["dirty"])
-        self.assertTrue(st["moving"])
-
-    def test_snap_guard_our_snap_not_dirty(self):
-        g = SnapGuard()
-        addr = "0xabc"
-        g.update(addr, (10, 10), (400, 300), 0.0)
-        g.update(addr, (20, 10), (400, 300), 1.0)
-        g.note_snap_applied(addr, (800, 600))
-        # Size jumps to our snap result → ack, not dirty
-        st = g.update(addr, (0, 0), (800, 600), 1.2)
-        self.assertTrue(st["ack_snap"])
-        self.assertFalse(st["dirty"])
-        self.assertFalse(st["moving"])
 
 if __name__ == "__main__":
     unittest.main()

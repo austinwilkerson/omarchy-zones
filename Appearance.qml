@@ -7,6 +7,7 @@ Item {
     id: root
     property string baseConfigPath: decodeURIComponent(String(Qt.resolvedUrl("layouts.json")).replace(/^file:\/\//, ""))
     property string configPath: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/omarchy/zones/settings.json"
+    readonly property string settingsScriptPath: decodeURIComponent(String(Qt.resolvedUrl("settings.py")).replace(/^file:\/\//, ""))
     property var defaults: ({})
     property var config: ({})
     property var pending: ({})
@@ -20,6 +21,8 @@ Item {
     readonly property real previewOpacity: typeof preview.opacity === "number" && isFinite(preview.opacity) ? Math.max(.05, Math.min(.8, preview.opacity)) : .35
     readonly property color baseColor: choice === "custom" ? custom : choice === "foreground" ? Commons.Color.foreground : choice === "urgent" ? Commons.Color.urgent : Commons.Color.accent
     readonly property color shade: Commons.Util.alpha(baseColor, previewOpacity)
+
+    Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
     function merge(base, patch) {
         var next = Object.assign({}, base, patch)
@@ -44,7 +47,7 @@ Item {
             config = merge(defaults, override)
             readError = ""
         }
-        catch (e) { readError = "Could not read Floating Snap Zones settings." }
+        catch (e) { readError = strings.t("error_read") }
     }
     function save(patch) {
         config = merge(config, patch)
@@ -57,7 +60,7 @@ Item {
     }
     function flush() {
         if (writer.running || !Object.keys(pending).length) return
-        writer.command = ["python3", decodeURIComponent(String(Qt.resolvedUrl("settings.py")).replace(/^file:\/\//, "")), "--config", configPath, JSON.stringify(pending)]
+        writer.command = ["python3", "-B", settingsScriptPath, "--config", configPath, JSON.stringify(pending)]
         pending = ({})
         writer.running = true
     }
@@ -86,7 +89,7 @@ Item {
         id: writer
         stderr: StdioCollector { id: diagnostics }
         onExited: function(code) {
-            root.writeError = code === 0 ? "" : diagnostics.text.trim() || "Could not save Floating Snap Zones settings."
+            root.writeError = code === 0 ? "" : diagnostics.text.trim() || strings.t("error_save")
             file.reload()
             if (Object.keys(root.pending).length) debounce.restart()
         }

@@ -21,8 +21,17 @@ def status(state, message=''):
 
 def stop(*_):
     if BUILD is not None and BUILD.poll() is None:
-        os.killpg(BUILD.pid, signal.SIGTERM)
-        BUILD.wait()
+        try:
+            os.killpg(BUILD.pid, signal.SIGTERM)
+            BUILD.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(BUILD.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            BUILD.wait()
+        except ProcessLookupError:
+            pass
     raise SystemExit(0)
 
 
@@ -87,7 +96,7 @@ def main():
         status('error',str(error))
         return 78
     status('starting')
-    os.execv(sys.executable,[sys.executable,str(ROOT/'zonesd.py'),'--observer',str(library),*args])
+    os.execv(sys.executable,[sys.executable,'-B',str(ROOT/'zonesd.py'),'--observer',str(library),*args])
 
 
 if __name__=='__main__': sys.exit(main())

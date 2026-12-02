@@ -72,8 +72,7 @@ def zone_to_px(zone, mon, gap_px=4):
     if zone["y"] > EPS: y0 += after
     if zone["x"] + zone["w"] < 1 - EPS: x1 -= before
     if zone["y"] + zone["h"] < 1 - EPS: y1 -= before
-    return {"x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0}
-
+    return {"x": x0, "y": y0, "w": max(1, x1 - x0), "h": max(1, y1 - y0)}
 
 
 def pick_zone(px, py, mon, layout, gap_px=4, edge_px=24):
@@ -84,11 +83,14 @@ def pick_zone(px, py, mon, layout, gap_px=4, edge_px=24):
     against that same rect — same behavior on every monitor.
     """
     mx, my, mw, mh = mon["x"], mon["y"], mon["width"], mon["height"]
-    if py - my < edge_px:
+    if mw <= 0 or mh <= 0:
+        z = layout[0]
+        return z, zone_to_px(z, mon, gap_px)
+    if edge_px > 0 and py - my < edge_px:
         z = EDGE_ZONES["edge-top"]
-    elif px - mx < edge_px:
+    elif edge_px > 0 and px - mx < edge_px:
         z = EDGE_ZONES["edge-left"]
-    elif mx + mw - px <= edge_px:
+    elif edge_px > 0 and mx + mw - px < edge_px:
         z = EDGE_ZONES["edge-right"]
     else:
         fx, fy = (px - mx) / mw, (py - my) / mh

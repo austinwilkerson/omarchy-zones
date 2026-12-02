@@ -79,9 +79,10 @@ The **Appearance** tab provides:
 
 Calculations use logical pixels and include titlebars and borders. Each monitor
 has its own usable area, accounting for scale, rotation, offset and bars on any
-edge. Dock space is reserved conservatively in Floating mode, including an
-available auto-hiding dock. A boundary check keeps visible floating windows clear
-of bars and the dock without assigning them to a zone.
+edge. Dock space is reserved conservatively for zone snapping in Floating mode.
+On window open or layout/bar changes, a boundary check keeps visible floating
+windows clear of bars and always-visible docks without interfering with
+manually positioned windows or multi-monitor spans.
 
 Preferences save automatically to
 `~/.local/state/omarchy/zones/settings.json` (`$XDG_STATE_HOME` when set).
@@ -91,11 +92,13 @@ changing a slider does not cause Omarchy to reload the plugin.
 
 ## How it works
 
-The bar widget owns one shared coordinator across monitors. Its Python backend
-uses Hyprland IPC to read geometry and move windows. A small C++ helper runs
-inside Hyprland and reports left/right mouse-button state through the existing
-IPC socket. This makes release detection work with Omarchy’s titlebars, which
-consume events before ordinary shortcuts can observe them.
+The plugin registers both a `service` and a `bar-widget` sharing one coordinator
+across monitors. Its event-driven Python backend communicates directly over
+Hyprland’s Unix IPC sockets (`.socket.sock` and `.socket2.sock`) with zero
+idle subprocess polling. A small C++ helper runs inside Hyprland and reports
+left/right mouse-button state through `.socket2.sock`. This makes release
+detection work with Omarchy’s titlebars, which consume events before ordinary
+shortcuts can observe them.
 
 The helper does not consume events, add keybindings, read input devices, record
 keystrokes or send network requests. It is compiled locally and checks the

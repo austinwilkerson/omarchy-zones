@@ -1,76 +1,222 @@
-"""Read Zones-only button-state events from Hyprland's existing IPC socket."""
+"""Read Zones-only button-state and compositor lifecycle events from Hyprland's IPC socket."""
 import json
 import os
 from pathlib import Path
+import select
 import socket
+import time
 from . import hypr
+
+PLUGIN_NAME = 'omarchy-zones-observer'
+MAX_LINE_BYTES = 262144
+INITIAL_BACKOFF = 0.25
+MAX_BACKOFF = 10.0
+
+RELEVANT_EVENTS = frozenset({
+    'openwindow',
+    'closewindow',
+    'workspace',
+    'workspacev2',
+    'focusedmon',
+    'focusedmonv2',
+    'monitoradded',
+    'monitoraddedv2',
+    'monitorremoved',
+    'monitorremovedv2',
+    'configreloaded',
+    'changefloatingmode',
+})
 
 
 class PointerObserver:
-    def __init__(self, library=None):
-        self.socket=None
-        self.owned=False
-        self.library=Path(library) if library else Path(__file__).resolve().parents[1]/'native/observer.so'
-        self.buffer=b''
-        self.state=None
-        self.error=None
-        try:
-            instance=os.environ['HYPRLAND_INSTANCE_SIGNATURE']
-            path=Path(os.environ['XDG_RUNTIME_DIR'])/'hypr'/instance/'.socket2.sock'
-            self.socket=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
-            self.socket.settimeout(2)
-            self.socket.connect(str(path))
-            self.socket.setblocking(False)
-            plugins=json.loads(hypr._ctl('plugin','list','-j'))
-            if not any(p.get('name')=='omarchy-zones-observer' for p in plugins):
-                if not self.library.is_file():
-                    raise RuntimeError('Build native/observer.so with scripts/build-observer.sh')
-                result=hypr._ctl('plugin','load',str(self.library))
-                if not result.strip().lower().startswith('ok'):
-                    raise RuntimeError(result.strip())
-                self.owned=True
-            self.state=dict(left=False,right=False,sequence=0)
-        except Exception as error:
-            self.error=str(error)
-            self.close()
+    _closed = False
+    _backoff = INITIAL_BACKOFF
+    _next_reconnect = 0.0
+    error = None
 
-    def read(self):
+    def __init__(self, library=None):
+        self.socket = None
+        self.owned = False
+        self.library = Path(library) if library else Path(__file__).resolve().parents[1] / 'native/observer.so'
+        self.buffer = b''
+        self.state = None
+        self.error = None
+        self._closed = False
+        self._backoff = INITIAL_BACKOFF
+        self._next_reconnect = 0.0
+        try:
+            self._connect_socket()
+            self._load_plugin()
+            self.state = dict(left=False, right=False, sequence=0)
+        except Exception as error:
+            self.error = str(error)
+            self._close_socket()
+            if self.owned:
+                self._unload_owned()
+            self._next_reconnect = time.monotonic() + self._backoff
+
+    def _socket_path(self):
+        instance = os.environ['HYPRLAND_INSTANCE_SIGNATURE']
+        return Path(os.environ['XDG_RUNTIME_DIR']) / 'hypr' / instance / '.socket2.sock'
+
+    def _connect_socket(self):
+        path = self._socket_path()
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(2)
+            sock.connect(str(path))
+            sock.setblocking(False)
+        except Exception:
+            sock.close()
+            raise
+        self._close_socket()
+        self.socket = sock
+        self.buffer = b''
+
+    def _unload_existing(self, plugins):
+        existing = [p for p in plugins if p.get('name') == PLUGIN_NAME]
+        if not existing:
+            return
+        candidates = []
+        for entry in existing:
+            path = entry.get('path')
+            if isinstance(path, str) and path and path not in candidates:
+                candidates.append(path)
+        lib_str = str(self.library)
+        if lib_str not in candidates:
+            candidates.append(lib_str)
+        # Also consider sibling ABI/source cache slots from earlier versions.
+        parent = self.library.parent.parent
+        if parent.name == 'native' and parent.is_dir():
+            for sibling in sorted(parent.glob('*/observer.so')):
+                sib_str = str(sibling)
+                if sib_str not in candidates:
+                    candidates.append(sib_str)
+        for candidate in candidates:
+            try:
+                reply = hypr._ctl('plugin', 'unload', candidate)
+                if reply.strip().lower().startswith('ok'):
+                    break
+            except Exception:
+                continue
+
+    def _load_plugin(self):
+        if not self.library.is_file():
+            raise RuntimeError('Build native/observer.so with scripts/build-observer.sh')
+        plugins = json.loads(hypr._ctl('plugin', 'list', '-j'))
+        self._unload_existing(plugins)
+        result = hypr._ctl('plugin', 'load', str(self.library))
+        if not result.strip().lower().startswith('ok'):
+            raise RuntimeError(result.strip())
+        self.owned = True
+
+    def _close_socket(self):
+        if self.socket is not None:
+            try:
+                self.socket.close()
+            except OSError:
+                pass
+            self.socket = None
+        self.buffer = b''
+
+    def _unload_owned(self):
+        if self.owned:
+            try:
+                hypr._ctl('plugin', 'unload', str(self.library))
+            except Exception:
+                pass
+            self.owned = False
+
+    def _handle_disconnect(self, reason):
+        self._close_socket()
+        self.state = None
+        self.error = str(reason)
+        self._next_reconnect = time.monotonic() + self._backoff
+
+    def maybe_reconnect(self, now=None):
+        """Attempt bounded exponential-backoff reconnect when disconnected."""
+        if self._closed or self.socket is not None:
+            return self.socket is not None
+        now = time.monotonic() if now is None else now
+        if now < self._next_reconnect:
+            return False
+        try:
+            self._connect_socket()
+            plugins = json.loads(hypr._ctl('plugin', 'list', '-j'))
+            if not any(p.get('name') == PLUGIN_NAME for p in plugins):
+                self._load_plugin()
+            self.state = dict(left=False, right=False, sequence=0)
+            self.error = None
+            self._backoff = INITIAL_BACKOFF
+            self._next_reconnect = 0.0
+            return True
+        except Exception as error:
+            self._close_socket()
+            self.state = None
+            self.error = str(error)
+            self._backoff = min(self._backoff * 2, MAX_BACKOFF)
+            self._next_reconnect = now + self._backoff
+            return False
+
+    def wait(self, timeout):
+        """Block until socket data arrives or timeout expires."""
+        if self.socket is None:
+            remaining = max(0.05, self._next_reconnect - time.monotonic())
+            time.sleep(min(timeout, remaining))
+            return False
+        try:
+            ready, _, _ = select.select([self.socket], [], [], timeout)
+            return bool(ready)
+        except (OSError, ValueError) as error:
+            self._handle_disconnect(error)
+            return False
+
+    def read_events(self):
+        """Drain socket and return (pointer_transitions, hypr_events) in arrival order."""
+        pointer_events = []
+        hypr_events = []
         if self.state is None or self.socket is None:
-            return None
+            return pointer_events, hypr_events
         while True:
             try:
-                part=self.socket.recv(16384)
+                part = self.socket.recv(16384)
             except BlockingIOError:
                 break
-            except OSError:
-                self.state=None
+            except OSError as error:
+                self._handle_disconnect(error)
                 break
             if not part:
-                self.state=None
+                self._handle_disconnect('Pointer observer socket closed')
                 break
-            self.buffer+=part
-            if len(self.buffer)>262144:
-                self.buffer=b''
-                self.state=None
-                break
+            self.buffer += part
+            # Process complete lines incrementally before checking the cap on an incomplete line.
             while b'\n' in self.buffer:
-                line,self.buffer=self.buffer.split(b'\n',1)
-                if not line.startswith(b'omarchy-zones-pointer>>'):
-                    continue
-                try:
-                    msg=json.loads(line.split(b'>>',1)[1])
-                    if (isinstance(msg,dict) and type(msg.get('left')) is bool and type(msg.get('right')) is bool
-                            and type(msg.get('sequence')) is int):
-                        self.state=msg
-                except (ValueError,KeyError,TypeError):
-                    pass
+                line, self.buffer = self.buffer.split(b'\n', 1)
+                if line.startswith(b'omarchy-zones-pointer>>'):
+                    try:
+                        msg = json.loads(line.split(b'>>', 1)[1])
+                        if (isinstance(msg, dict) and type(msg.get('left')) is bool
+                                and type(msg.get('right')) is bool
+                                and type(msg.get('sequence')) is int):
+                            self.state = msg
+                            pointer_events.append(msg)
+                    except (ValueError, KeyError, TypeError):
+                        pass
+                elif b'>>' in line:
+                    event_name = line.split(b'>>', 1)[0].decode('utf-8', errors='ignore')
+                    if event_name in RELEVANT_EVENTS:
+                        hypr_events.append(event_name)
+            if len(self.buffer) > MAX_LINE_BYTES:
+                self._handle_disconnect('Pointer observer line exceeded buffer cap')
+                break
+        return pointer_events, hypr_events
+
+    def read(self):
+        """Backward-compatible helper returning the latest pointer state or None."""
+        self.read_events()
         return self.state
 
     def close(self):
-        if self.socket is not None:
-            self.socket.close()
-            self.socket=None
-        if self.owned:
-            try: hypr._ctl('plugin','unload',str(self.library))
-            except Exception: pass
-            self.owned=False
+        self._closed = True
+        self._close_socket()
+        self._unload_owned()

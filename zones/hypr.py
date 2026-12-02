@@ -4,15 +4,106 @@ import math
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 
 BAR_NAMESPACE = 'omarchy-bar'
 DOCK_NAMESPACE = 'omarchy-dock'
+_MAX_IPC_REPLY = 16 * 1024 * 1024
+
+_DECORATION_OPTIONS = (
+    ('border', 'general:border_size', 'int', 0),
+    ('titlebar', 'plugin:hyprbars:bar_height', 'int', 0),
+    ('enabled', 'plugin:hyprbars:enabled', 'bool', False),
+    ('tag', 'plugin:hyprbars:workspace_tag', 'str', ''),
+)
+
+
+def _socket_path():
+    runtime = os.environ.get('XDG_RUNTIME_DIR')
+    instance = os.environ.get('HYPRLAND_INSTANCE_SIGNATURE')
+    if not runtime or not instance:
+        return None
+    return Path(runtime) / 'hypr' / instance / '.socket.sock'
+
+
+def _format_socket_command(*args):
+    if len(args) == 2 and args[0] == '--batch':
+        return '[[BATCH]]' + str(args[1])
+    is_json = '-j' in args
+    parts = [str(arg) for arg in args if arg != '-j']
+    return ('j/' if is_json else '') + ' '.join(parts)
+
+
+def _socket_request(payload, timeout=3.0, path=None):
+    target = path if path is not None else _socket_path()
+    if target is None:
+        raise OSError('Hyprland IPC socket environment variables are unset')
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout)
+        sock.connect(str(target))
+        sock.sendall(payload.encode('utf-8'))
+        chunks = []
+        total = 0
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > _MAX_IPC_REPLY:
+                raise RuntimeError('Hyprland IPC reply exceeded size limit')
+            chunks.append(chunk)
+    return b''.join(chunks).decode('utf-8', errors='replace')
 
 
 def _ctl(*args):
+    path = _socket_path()
+    if path is not None:
+        return _socket_request(_format_socket_command(*args), path=path)
     return subprocess.run(['hyprctl', *args], capture_output=True, text=True,
                           check=True, timeout=3).stdout
+
+
+def batch(*commands):
+    """Send multiple Hyprland IPC commands in a single [[BATCH]] round-trip."""
+    if not commands:
+        return []
+    formatted = [
+        cmd if isinstance(cmd, str) else _format_socket_command(*cmd)
+        for cmd in commands
+    ]
+    try:
+        raw = _ctl('--batch', ';'.join(formatted))
+        parts = raw.split('\n\n\n')
+        if len(parts) == len(commands) + 1 and not parts[-1].strip():
+            parts = parts[:-1]
+        if len(parts) == len(commands):
+            return parts
+    except (OSError, subprocess.SubprocessError, RuntimeError):
+        pass
+    results = []
+    for cmd in commands:
+        if isinstance(cmd, str):
+            is_json = cmd.startswith('j/')
+            tokens = cmd[2:].split() if is_json else cmd.split()
+            if is_json:
+                tokens.append('-j')
+            results.append(_ctl(*tokens))
+        else:
+            results.append(_ctl(*cmd))
+    return results
+
+
+def _parse_decoration_replies(replies):
+    defaults = {name: default for name, _, _, default in _DECORATION_OPTIONS}
+    for (name, _, kind, default), raw in zip(_DECORATION_OPTIONS, replies):
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict) and kind in data:
+                defaults[name] = data[kind]
+        except (ValueError, TypeError):
+            pass
+    return defaults
 
 
 def monitors(raw=None):
@@ -23,12 +114,48 @@ def clients(raw=None):
     return json.loads(raw if raw is not None else _ctl('clients', '-j'))
 
 
+def workspaces(raw=None):
+    return json.loads(raw if raw is not None else _ctl('workspaces', '-j'))
+
+
 def active_workspace(raw=None):
     return json.loads(raw if raw is not None else _ctl('activeworkspace', '-j'))
 
 
+def active_window(raw=None):
+    text = raw if raw is not None else _ctl('activewindow', '-j')
+    return json.loads(text or '{}')
+
+
+def cursor_pos(raw=None):
+    return json.loads(raw if raw is not None else _ctl('cursorpos', '-j'))
+
+
 def layers(raw=None):
     return json.loads(raw if raw is not None else _ctl('layers', '-j'))
+
+
+def geometry_snapshot():
+    """Fetch monitors, workspaces, layers, and decoration options in one IPC batch."""
+    commands = [
+        ('monitors', '-j'),
+        ('workspaces', '-j'),
+        ('layers', '-j'),
+        *(('getoption', option, '-j') for _, option, _, _ in _DECORATION_OPTIONS),
+    ]
+    replies = batch(*commands)
+    mons = json.loads(replies[0])
+    ws_list = json.loads(replies[1])
+    ws_map = {w['id']: w for w in ws_list}
+    layer_data = json.loads(replies[2])
+    metrics = _parse_decoration_replies(replies[3:])
+    return mons, ws_map, layer_data, metrics
+
+
+def drag_snapshot():
+    """Fetch active window and cursor position in one IPC batch."""
+    replies = batch(('activewindow', '-j'), ('cursorpos', '-j'))
+    return json.loads(replies[0] or '{}'), json.loads(replies[1])
 
 
 def shell_config():
@@ -154,13 +281,17 @@ def should_snap(workspace, client):
 
 
 def decoration_metrics():
-    defaults = {'border': 0, 'titlebar': 0, 'enabled': False, 'tag': ''}
-    options = {'border':('general:border_size','int'), 'titlebar':('plugin:hyprbars:bar_height','int'),
-               'enabled':('plugin:hyprbars:enabled','bool'), 'tag':('plugin:hyprbars:workspace_tag','str')}
-    for name,(option,kind) in options.items():
+    commands = [('getoption', option, '-j') for _, option, _, _ in _DECORATION_OPTIONS]
+    try:
+        replies = batch(*commands)
+        return _parse_decoration_replies(replies)
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
+        pass
+    defaults = {name: default for name, _, _, default in _DECORATION_OPTIONS}
+    for name, option, kind, default in _DECORATION_OPTIONS:
         try:
-            defaults[name] = json.loads(_ctl('getoption', option, '-j')).get(kind, defaults[name])
-        except (OSError, subprocess.SubprocessError, ValueError):
+            defaults[name] = json.loads(_ctl('getoption', option, '-j')).get(kind, default)
+        except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
             pass
     return defaults
 

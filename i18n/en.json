@@ -14,6 +14,8 @@
   "sample": "Landing preview",
   "saved": "Changes save automatically. Applies to your next snap.",
   "tooltip": "Floating Snap Zones settings",
+  "tooltip_error": "Floating Snap Zones \u2014 setup issue",
+  "tooltip_error_detail": "Floating Snap Zones \u2014 %1",
   "layouts": "Layouts",
   "appearance": "Appearance",
   "monitor": "Monitor",
@@ -27,6 +29,7 @@
   "layout_quarters-cols": "25 \u00b7 25 \u00b7 25 \u00b7 25",
   "layout_grid-2x2": "Four-square grid",
   "layout_columns-mid50": "Four + center 50",
+  "center_half": "%1%",
   "overlap_help": "Overlapping zones are allowed. The closest zone center under your pointer wins; occupied zones can still be used.",
   "workspace_override": "This workspace has its own layout. Select the Workspace tab to adjust it.",
   "inherit": "Use inherited layout",
@@ -35,5 +38,11 @@
   "layout_halves-vertical": "50 \u00b7 50 vertical",
   "layout_thirds-vertical": "33 \u00b7 33 \u00b7 33 vertical",
   "edge_title": "Drag to screen edge \u00b7 any layout",
-  "edge_help": "Left edge \u2192 left 50%\nRight edge \u2192 right 50%\nTop edge \u2192 100% usable screen"
+  "edge_help": "Left edge \u2192 left 50%\nRight edge \u2192 right 50%\nTop edge \u2192 100% usable screen",
+  "status_floating": "Floating \u00b7 snapping active",
+  "status_tiling": "Tiling \u00b7 snapping paused",
+  "status_scrolling": "Scrolling \u00b7 snapping paused",
+  "status_inactive": "%1 \u00b7 snapping paused",
+  "error_read": "Could not read Floating Snap Zones settings.",
+  "error_save": "Could not save Floating Snap Zones settings."
 }
