@@ -13,4 +13,5 @@ temporary_output="$(mktemp "$output_dir/.observer-XXXXXX.so")"
 trap 'rm -f "$temporary_output"' EXIT
 g++ -std=c++23 -shared -fPIC -fno-gnu-unique -O2 "${build_flags[@]}" \
     "$plugin_dir/native/pointer-observer.cpp" -o "$temporary_output" "${link_flags[@]}"
-mv "$temporary_output" "$output"
+chmod 700 "$temporary_output"
+mv -f "$temporary_output" "$output"

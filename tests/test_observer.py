@@ -169,6 +169,40 @@ class ObserverTests(unittest.TestCase):
                 self.assertEqual(obs._backoff, 0.25)
                 obs.close()
 
+    def test_rejects_symlinked_or_digest_mismatched_observer_before_loading(self):
+        with tempfile.TemporaryDirectory(prefix='obs-sec-', dir='/tmp') as tmp:
+            runtime = Path(tmp)
+            sock_dir = runtime / 'hypr' / 'sig'
+            sock_dir.mkdir(parents=True)
+            sock_path = sock_dir / '.socket2.sock'
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(str(sock_path))
+            server.listen(2)
+            self.addCleanup(server.close)
+
+            real_lib = runtime / 'real.so'
+            real_lib.write_bytes(b'real-binary')
+            link_lib = runtime / 'link.so'
+            link_lib.symlink_to(real_lib)
+
+            with patch.dict(os.environ, {'XDG_RUNTIME_DIR': str(runtime), 'HYPRLAND_INSTANCE_SIGNATURE': 'sig'}), \
+                 patch.object(hypr, '_ctl') as ctl:
+                obs_link = PointerObserver(link_lib)
+                self.assertIsNone(obs_link.state)
+                self.assertIn('symlinked', obs_link.error)
+                ctl.assert_not_called()
+
+                obs_bad_hash = PointerObserver(real_lib, expected_sha256='0' * 64)
+                self.assertIsNone(obs_bad_hash.state)
+                self.assertIn('SHA-256', obs_bad_hash.error)
+                ctl.assert_not_called()
+
+                os.chmod(real_lib, 0o666)
+                obs_bad_mode = PointerObserver(real_lib)
+                self.assertIsNone(obs_bad_mode.state)
+                self.assertIn('permissions', obs_bad_mode.error)
+                ctl.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

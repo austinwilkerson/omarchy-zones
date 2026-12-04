@@ -335,7 +335,7 @@ def run_loop(args, initial_cfg, observer, max_iterations=None):
 
 
 def live(args, cfg):
-    observer = PointerObserver(args.observer)
+    observer = PointerObserver(args.observer, expected_sha256=args.observer_sha256)
     try:
         run_loop(args, cfg, observer)
     finally:
@@ -363,6 +363,7 @@ def main():
     parser.add_argument('--settings', help='Separate padding and preview preferences file')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--observer', help='Locally compiled read-only Hyprland observer library')
+    parser.add_argument('--observer-sha256', help='Expected SHA-256 hex digest of the observer library')
     parser.add_argument('--snap', action='store_true', help='Compatibility: snapping is enabled by default')
     parser.add_argument('--no-snap', action='store_true')
     parser.add_argument('--dock-depth', type=int, default=51, help='Actual dock body depth from the shell theme')

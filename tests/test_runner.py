@@ -76,6 +76,7 @@ class RunnerTests(unittest.TestCase):
         with patch.object(runner.sys, 'argv', ['runner.py', '--rebuild-observer', '--', '--dry-run']), \
              patch.object(runner.signal, 'signal'), patch.object(runner, 'status'), \
              patch.object(runner, 'ensure_observer', return_value=Path('/test/observer.so')) as build, \
+             patch.object(runner, 'verify_observer_library', return_value='a' * 64), \
              patch.object(runner.os, 'execv') as start:
             runner.main()
             build.assert_called_once_with(force_rebuild=True)
@@ -83,6 +84,47 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(argv[1], '-B')
             self.assertIn('--dry-run', argv)
             self.assertIn('/test/observer.so', argv)
+            self.assertIn('--observer-sha256', argv)
+            self.assertIn('a' * 64, argv)
+
+    def test_tampered_cached_observer_is_rebuilt_without_force(self):
+        with patch.object(runner.subprocess, 'check_output', return_value=json.dumps(self.version)), \
+             patch.object(runner.subprocess, 'Popen', side_effect=self.fake_process) as build, \
+             patch.object(runner, 'status'):
+            library = runner.ensure_observer(self.root, self.cache)
+            self.assertEqual(build.call_count, 1)
+            # Replace cached binary with tampered bytes; runner must reject and rebuild.
+            library.write_bytes(b'malicious payload')
+            rebuilt = runner.ensure_observer(self.root, self.cache)
+            self.assertEqual(rebuilt, library)
+            self.assertEqual(build.call_count, 2)
+            self.assertEqual(library.read_bytes(), b'compiled test fixture')
+
+    def test_symlinked_cached_observer_is_discarded_and_rebuilt(self):
+        with patch.object(runner.subprocess, 'check_output', return_value=json.dumps(self.version)), \
+             patch.object(runner.subprocess, 'Popen', side_effect=self.fake_process) as build, \
+             patch.object(runner, 'status'):
+            library = runner.ensure_observer(self.root, self.cache)
+            decoy = Path(self.tmp.name) / 'decoy.so'
+            decoy.write_bytes(b'compiled test fixture')
+            library.unlink()
+            library.symlink_to(decoy)
+            rebuilt = runner.ensure_observer(self.root, self.cache)
+            self.assertEqual(rebuilt, library)
+            self.assertFalse(library.is_symlink())
+            self.assertEqual(build.call_count, 2)
+
+    def test_symlinked_cache_directory_is_rejected(self):
+        evil_dir = Path(self.tmp.name) / 'evil'
+        evil_dir.mkdir()
+        (self.cache / 'omarchy-zones').mkdir(parents=True)
+        (self.cache / 'omarchy-zones' / 'native').symlink_to(evil_dir)
+        with patch.object(runner.subprocess, 'check_output', return_value=json.dumps(self.version)), \
+             patch.object(runner.subprocess, 'Popen') as build, \
+             patch.object(runner, 'status'):
+            with self.assertRaisesRegex(RuntimeError, 'symlinked cache directory'):
+                runner.ensure_observer(self.root, self.cache)
+            build.assert_not_called()
 
     def test_stop_escalates_to_sigkill_after_timeout(self):
         class StubbornBuild:

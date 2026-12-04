@@ -1,9 +1,13 @@
 """Read Zones-only button-state and compositor lifecycle events from Hyprland's IPC socket."""
+import errno
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
 import select
 import socket
+import stat
 import time
 from . import hypr
 
@@ -28,16 +32,51 @@ RELEVANT_EVENTS = frozenset({
 })
 
 
+def verify_observer_library(path, *, expected_sha256=None):
+    """Verify observer.so is a user-owned, non-symlink regular file with safe permissions and optional SHA-256."""
+    target = Path(path)
+    if target.is_symlink():
+        raise RuntimeError('Refusing to load symlinked observer library: ' + str(target))
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+    try:
+        fd = os.open(target, flags)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise RuntimeError('Refusing to load symlinked observer library: ' + str(target)) from error
+        raise RuntimeError('Build native/observer.so with scripts/build-observer.sh') from error
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise RuntimeError('Observer library is not a regular file: ' + str(target))
+        if hasattr(os, 'geteuid') and st.st_uid != os.geteuid():
+            raise RuntimeError('Observer library is not owned by the current user: ' + str(target))
+        if st.st_mode & 0o022:
+            raise RuntimeError('Observer library has unsafe group/world write permissions: ' + str(target))
+        digest = hashlib.sha256()
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+        actual = digest.hexdigest()
+    finally:
+        os.close(fd)
+    if expected_sha256 is not None and not hmac.compare_digest(actual, expected_sha256):
+        raise RuntimeError('Observer library failed SHA-256 integrity verification')
+    return actual
+
+
 class PointerObserver:
     _closed = False
     _backoff = INITIAL_BACKOFF
     _next_reconnect = 0.0
     error = None
 
-    def __init__(self, library=None):
+    def __init__(self, library=None, expected_sha256=None):
         self.socket = None
         self.owned = False
         self.library = Path(library) if library else Path(__file__).resolve().parents[1] / 'native/observer.so'
+        self.expected_sha256 = expected_sha256
         self.buffer = b''
         self.state = None
         self.error = None
@@ -87,8 +126,10 @@ class PointerObserver:
             candidates.append(lib_str)
         # Also consider sibling ABI/source cache slots from earlier versions.
         parent = self.library.parent.parent
-        if parent.name == 'native' and parent.is_dir():
+        if parent.name == 'native' and parent.is_dir() and not parent.is_symlink():
             for sibling in sorted(parent.glob('*/observer.so')):
+                if sibling.is_symlink():
+                    continue
                 sib_str = str(sibling)
                 if sib_str not in candidates:
                     candidates.append(sib_str)
@@ -101,8 +142,7 @@ class PointerObserver:
                 continue
 
     def _load_plugin(self):
-        if not self.library.is_file():
-            raise RuntimeError('Build native/observer.so with scripts/build-observer.sh')
+        verify_observer_library(self.library, expected_sha256=self.expected_sha256)
         plugins = json.loads(hypr._ctl('plugin', 'list', '-j'))
         self._unload_existing(plugins)
         result = hypr._ctl('plugin', 'load', str(self.library))
